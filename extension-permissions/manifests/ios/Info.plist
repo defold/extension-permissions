@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+{{#permissions.camera_usage_description}}
+    <key>NSCameraUsageDescription</key>
+    <string>{{permissions.camera_usage_description}}</string>
+{{/permissions.camera_usage_description}}
+{{#permissions.microphone_usage_description}}
+    <key>NSMicrophoneUsageDescription</key>
+    <string>{{permissions.microphone_usage_description}}</string>
+{{/permissions.microphone_usage_description}}
+{{#permissions.bluetooth_usage_description}}
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>{{permissions.bluetooth_usage_description}}</string>
+{{/permissions.bluetooth_usage_description}}
+</dict>
+</plist>

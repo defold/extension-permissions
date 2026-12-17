@@ -1,124 +1,155 @@
 package com.defold.permissions;
 
+import android.Manifest;
+import android.app.Activity;
+import android.app.Fragment;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.app.Activity;
-import android.content.pm.PackageManager;
-import androidx.core.content.ContextCompat;
 import androidx.core.app.ActivityCompat;
-import android.app.Fragment;
-import android.app.FragmentManager;
-import android.app.FragmentTransaction;
+import androidx.core.content.ContextCompat;
 
-import org.json.JSONObject;
-import org.json.JSONException;
-
-import java.util.Map;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 
 public class PermissionsJNI {
-    private static final String TAG = "PermissionsJNI";
-    private static final int REQUEST_CODE = 6894;
+    private static native void permissionsResultReady(int promptId);
 
-    public static native void permissionsAddToQueue(String json);
+    // Keep in sync with PermissionsResults in permissions_private.h.
+    private static final int PERMISSION_GRANTED = 1;
+    private static final int PERMISSION_DENIED = 2;
+    private static final int PERMISSION_SHOW_RATIONALE = 3;
 
-    // duplicate of enums from permissions_callback_private.h:
-    // CONSTANTS:
-    private static final int PERMISSION_GRANTED =         1;
-    private static final int PERMISSION_DENIED =          2;
-    private static final int PERMISSION_SHOW_RATIONALE =  3;
-
-    private Activity activity;
-    private PermissionsFragment permissionsFragment;
+    private final Activity activity;
+    private final PermissionsFragment permissionsFragment;
+    private final boolean useNearbyDevicesPermissions;
 
     public PermissionsJNI(Activity activity) {
         this.activity = activity;
-        this.permissionsFragment = new PermissionsFragment();
+        useNearbyDevicesPermissions = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && activity.getApplicationInfo().targetSdkVersion >= Build.VERSION_CODES.S;
+        permissionsFragment = new PermissionsFragment();
         activity.getFragmentManager().beginTransaction().add(permissionsFragment, PermissionsFragment.TAG).commit();
     }
 
-    public int check(String permission) {
+    public void close() {
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (!activity.isDestroyed()) {
+                    activity.getFragmentManager().beginTransaction().remove(permissionsFragment).commitAllowingStateLoss();
+                }
+            }
+        });
+    }
+
+    private String androidPermission(String permission) {
+        switch (permission) {
+            case "camera":
+                return Manifest.permission.CAMERA;
+            case "microphone":
+                return Manifest.permission.RECORD_AUDIO;
+            case "bluetooth_connect":
+                return useNearbyDevicesPermissions ? Manifest.permission.BLUETOOTH_CONNECT : Manifest.permission.BLUETOOTH;
+            case "bluetooth_scan":
+                // Legacy discovery also requires BLUETOOTH_ADMIN in the manifest.
+                return useNearbyDevicesPermissions ? Manifest.permission.BLUETOOTH_SCAN : Manifest.permission.ACCESS_FINE_LOCATION;
+            case "bluetooth_advertise":
+                return useNearbyDevicesPermissions ? Manifest.permission.BLUETOOTH_ADVERTISE : Manifest.permission.BLUETOOTH_ADMIN;
+            default:
+                return permission;
+        }
+    }
+
+    public int check(String name) {
+        String permission = androidPermission(name);
         if (ContextCompat.checkSelfPermission(activity.getApplicationContext(), permission) == PackageManager.PERMISSION_GRANTED) {
-            // You can use the API that requires the permission.
             return PERMISSION_GRANTED;
         }
-        else if (ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)) {
-            // In an educational UI, explain to the user why your app requires this
-            // permission for a specific feature to behave as expected, and what
-            // features are disabled if it's declined. In this UI, include a
-            // "cancel" or "no thanks" button that lets the user continue
-            // using your app without granting the permission.
+        if (ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)) {
             return PERMISSION_SHOW_RATIONALE;
         }
-        else {
-            // You can directly ask for the permission.
-            return PERMISSION_DENIED;
-        }
+        return PERMISSION_DENIED;
     }
 
-    public void request(final String[] permissions) {
+    public void request(final String[] names, final int promptId) {
         if (Build.VERSION.SDK_INT < 23) {
-            String message = null;
-            try {
-                JSONObject obj = new JSONObject();
-                for (String permission : permissions) {
-                    obj.put(permission, check(permission));
-                }
-                message = obj.toString();
+            int[] results = new int[names.length];
+            for (int i = 0; i < names.length; ++i) {
+                results[i] = check(names[i]);
             }
-            catch (JSONException e) {
-                message = getJsonConversionErrorMessage(e.getLocalizedMessage());
+            permissionsFragment.results = results;
+            permissionsResultReady(promptId);
+            return;
+        }
+
+        final String[] permissions = new String[names.length];
+        for (int i = 0; i < names.length; ++i) {
+            permissions[i] = androidPermission(names[i]);
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                permissionsFragment.request(permissions, promptId);
             }
-            permissionsAddToQueue(message);
-        }
-        else {
-            activity.runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    permissionsFragment.requestPermissions(permissions, REQUEST_CODE);
-                }
-            });
-        }
+        });
     }
 
-    // https://www.baeldung.com/java-json-escaping
-    private static String getJsonConversionErrorMessage(String messageText) {
-        String message = null;
-        try {
-            JSONObject obj = new JSONObject();
-            obj.put("error", messageText);
-            message = obj.toString();
-        }
-        catch (JSONException e) {
-            message = "{ \"error\": \"Error while converting message to JSON.\" }";
-        }
-        return message;
+    public int[] getResults() {
+        int[] results = permissionsFragment.results;
+        permissionsFragment.results = null;
+        return results;
     }
 
     public static class PermissionsFragment extends Fragment {
-        public static final String TAG = "PermissionsFragment";
+        private static final String TAG = "PermissionsFragment";
+        private int promptId;
+        private String[] requested;
+        // The engine starts the next request only after reading this batch.
+        private volatile int[] results;
 
         @Override
         public void onCreate(Bundle savedInstanceState) {
             super.onCreate(savedInstanceState);
             setRetainInstance(true);
         }
-       
+
+        private void request(String[] permissions, int promptId) {
+            this.promptId = promptId;
+            requested = permissions;
+            // A shared name and its Android string may refer to the same permission.
+            LinkedHashSet<String> unique = new LinkedHashSet<>();
+            for (String permission : permissions) {
+                unique.add(permission);
+            }
+            requestPermissions(unique.toArray(new String[unique.size()]), getRequestCode());
+        }
+
+        private int getRequestCode() {
+            // Android reserves the upper 16 bits. Ignore replies to older requests.
+            return promptId & 0xffff;
+        }
+
         @Override
         public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-            if (requestCode == REQUEST_CODE) {
-                String message = null;
-                try {
-                    JSONObject obj = new JSONObject();
-                    for (int i = 0; i < permissions.length; i++) {
-                        obj.put(permissions[i], grantResults[i] == PackageManager.PERMISSION_GRANTED ? PERMISSION_GRANTED : PERMISSION_DENIED);
-                    }
-                    message = obj.toString();
-                }
-                catch (JSONException e) {
-                    message = getJsonConversionErrorMessage(e.getLocalizedMessage());
-                }
-                permissionsAddToQueue(message);
+            if (requestCode != getRequestCode() || requested == null) {
+                return;
             }
+
+            HashSet<String> granted = new HashSet<>();
+            for (int i = 0; i < permissions.length && i < grantResults.length; ++i) {
+                if (grantResults[i] == PackageManager.PERMISSION_GRANTED) {
+                    granted.add(permissions[i]);
+                }
+            }
+
+            int[] batch = new int[requested.length];
+            for (int i = 0; i < requested.length; ++i) {
+                batch[i] = granted.contains(requested[i]) ? PERMISSION_GRANTED : PERMISSION_DENIED;
+            }
+            requested = null;
+            results = batch;
+            permissionsResultReady(promptId);
         }
     }
 }

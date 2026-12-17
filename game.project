@@ -14,6 +14,16 @@ title = extension-permissions
 [library]
 include_dirs = extension-permissions
 
+[permissions]
+camera_usage_description = This example requests camera access to show the permission result.
+microphone_usage_description = This example requests microphone access to show the permission result.
+
+[osx]
+bundle_identifier = com.defold.permissions
+
+[ios]
+bundle_identifier = com.defold.permissions
+
 [android]
 package = com.defold.permissions
 manifest = /AndroidManifest.xml

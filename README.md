@@ -1,8 +1,8 @@
 [![Actions Status Alpha](https://github.com/defold/extension-permissions/actions/workflows/bob.yml/badge.svg)](https://github.com/defold/extension-permissions/actions)
 
 # extension-permissions
-Defold [native extension](https://www.defold.com/manuals/extensions/) to query for and request application permissions from the user or operating system on Android devices.
+Defold [native extension](https://defold.com/manuals/extensions/) to check and request application permissions.
 
-Android API level 23 or newer is required.
+Use `permissions.CAMERA`, `permissions.MICROPHONE`, `permissions.BLUETOOTH_CONNECT`, `permissions.BLUETOOTH_SCAN` and `permissions.BLUETOOTH_ADVERTISE` on Android, macOS and iOS. Android also accepts full permission names such as `"android.permission.READ_CONTACTS"`.
 
-[Manual, API and setup instructions](https://www.defold.com/extension-permissions/) is available on the official Defold site.
+See the [setup instructions](docs/index.md) and [API reference](https://defold.com/extension-permissions/).

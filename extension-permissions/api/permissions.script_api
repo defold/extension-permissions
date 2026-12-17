@@ -1,6 +1,6 @@
 - name: permissions
   type: table
-  desc: Functions and constants for interacting with permissions related APIs
+  desc: Check and request application permissions on Android, macOS and iOS. All three platforms define the same result constants. The results a platform can report depend on its permission API.
 
   members:
 
@@ -8,12 +8,12 @@
 
   - name: check
     type: function
-    desc: Determine whether you have been granted a particular permission.
+    desc: Check the current permission status without displaying a prompt.
 
     parameters:
       - name: permission
         type: string
-        desc: A constant that represent permission, for example `android.permission.ACCESS_NETWORK_STATE`
+        desc: Use `permissions.CAMERA`, `permissions.MICROPHONE`, `permissions.BLUETOOTH_CONNECT`, `permissions.BLUETOOTH_SCAN` or `permissions.BLUETOOTH_ADVERTISE`. Android also accepts full permission names such as `"android.permission.READ_CONTACTS"`.
 
     returns:
       - name: result
@@ -24,36 +24,42 @@
 
             - `permissions.PERMISSION_DENIED`
 
-            - `permissions.PERMISSION_SHOW_RATIONALE`
+            - `permissions.PERMISSION_SHOW_RATIONALE` (Android)
+
+            - `permissions.PERMISSION_NOT_DETERMINED` (macOS and iOS)
+
+            - `permissions.PERMISSION_RESTRICTED` (macOS and iOS)
 
     examples:
       - desc: |-
               ```lua
-              local result = permissions.check("android.permission.ACCESS_NETWORK_STATE")
-              if result == permissions.PERMISSION_DENIED then
-                  -- You can directly ask for the permission.
-              elseif result == permissions.PERMISSION_GRANTED then
-                  -- You can use the API that requires the permission.
-              elseif result == permissions.PERMISSION_SHOW_RATIONALE then
-                  -- In an educational UI, explain to the user why your app requires this
-                  -- permission for a specific feature to behave as expected, and what
-                  -- features are disabled if it's declined. In this UI, include a
-                  -- "cancel" or "no thanks" button that lets the user continue
-                  -- using your app without granting the permission.
+              local status = permissions.check(permissions.MICROPHONE)
+              if status == permissions.PERMISSION_GRANTED then
+                  print("Microphone access granted")
+              elseif status == permissions.PERMISSION_NOT_DETERMINED then
+                  print("You can request microphone access")
               end
+              ```
 
+      - desc: |-
+              ```lua
+              -- Android
+              local result = permissions.check("android.permission.READ_CONTACTS")
+              if result == permissions.PERMISSION_SHOW_RATIONALE then
+                  print("Explain why contact access is needed before requesting it again.")
+              end
               ```
 
 #*****************************************************************************************************
 
   - name: request
     type: function
-    desc: Requests permissions to be granted to this application.
+    desc: Request permissions and receive the results asynchronously. On macOS and iOS, only permissions with an undetermined status can show a prompt. Configure a usage description for each requested resource in game.project. All three Bluetooth operations share one Apple authorization and return the same status under each requested key.
 
     parameters:
       - name: request_tbl
         type: table
-        desc: An array with constants that represent permissions.
+        desc: An array of permission names accepted by `permissions.check()`. Android lets you mix shared constants with full permission names.
 
       - name: callback
         type: function
@@ -65,46 +71,75 @@
 
           - name: result
             type: table
-            desc: A table where key is permission string and key is one of the following constants
-                
+            desc: A table keyed by the requested permission names. Each value is one of the following constants
+
                   - `permissions.PERMISSION_GRANTED`
 
                   - `permissions.PERMISSION_DENIED`
 
+                  - `permissions.PERMISSION_RESTRICTED` (macOS and iOS)
+
     examples:
       - desc: |-
             ```lua
-            local permissions_table = {"android.permission.WRITE_EXTERNAL_STORAGE", "android.permission.READ_CONTACTS"}
-            permissions.request(permissions_table,
-                function(self, result)
-                    for permission, result in pairs(result) do
-                      if result == permissions.PERMISSION_DENIED then
-                          -- You can directly ask for the permission.
-                      elseif result == permissions.PERMISSION_GRANTED then
-                          -- You can use the API that requires the permission.
-                      elseif result == permissions.PERMISSION_SHOW_RATIONALE then
-                          -- In an educational UI, explain to the user why your app requires this
-                          -- permission for a specific feature to behave as expected, and what
-                          -- features are disabled if it's declined. In this UI, include a
-                          -- "cancel" or "no thanks" button that lets the user continue
-                          -- using your app without granting the permission.
-                      end
-                    end
-                end)
+            permissions.request({permissions.CAMERA, permissions.MICROPHONE}, function(self, result)
+                self.can_take_photos = result[permissions.CAMERA] == permissions.PERMISSION_GRANTED
+                self.can_record_audio = result[permissions.MICROPHONE] == permissions.PERMISSION_GRANTED
+            end)
             ```
+
+      - desc: |-
+            ```lua
+            -- Android
+            local contacts = "android.permission.READ_CONTACTS"
+            permissions.request({permissions.CAMERA, contacts}, function(self, result)
+                self.can_take_photos = result[permissions.CAMERA] == permissions.PERMISSION_GRANTED
+                self.can_read_contacts = result[contacts] == permissions.PERMISSION_GRANTED
+            end)
+            ```
+
+#*****************************************************************************************************
+
+  - name: CAMERA
+    type: string
+    desc: Camera access (`"camera"`). Maps to `android.permission.CAMERA` on Android.
+
+  - name: MICROPHONE
+    type: string
+    desc: Microphone access (`"microphone"`). Maps to `android.permission.RECORD_AUDIO` on Android.
+
+  - name: BLUETOOTH_CONNECT
+    type: string
+    desc: Connect to paired Bluetooth devices (`"bluetooth_connect"`). Android uses `android.permission.BLUETOOTH_CONNECT` when both the OS and target SDK are API 31 or newer, and `android.permission.BLUETOOTH` otherwise.
+
+  - name: BLUETOOTH_SCAN
+    type: string
+    desc: Discover nearby Bluetooth devices (`"bluetooth_scan"`). Android uses `android.permission.BLUETOOTH_SCAN` when both the OS and target SDK are API 31 or newer. Otherwise it requests `android.permission.ACCESS_FINE_LOCATION`, which can show a location prompt. Legacy discovery also requires `android.permission.BLUETOOTH_ADMIN` in the manifest.
+
+  - name: BLUETOOTH_ADVERTISE
+    type: string
+    desc: Make the device discoverable over Bluetooth (`"bluetooth_advertise"`). Android uses `android.permission.BLUETOOTH_ADVERTISE` when both the OS and target SDK are API 31 or newer, and `android.permission.BLUETOOTH_ADMIN` otherwise.
 
 #*****************************************************************************************************
 
   - name: PERMISSION_GRANTED
     type: number
-    desc: The permission has been granted to the given package.
+    desc: The app has permission to use this resource.
 
   - name: PERMISSION_DENIED
     type: number
-    desc: The permission has not been granted to the given package.
+    desc: The app does not have access. Android can return this before the first request. On macOS and iOS, the user can change a denial in Settings. The extension also returns this for unsupported Apple permission names or missing usage descriptions.
 
   - name: PERMISSION_SHOW_RATIONALE
     type: number
-    desc: Explain why your app needs the permission [Android doc](https://developer.android.com/training/permissions/requesting#explain)
+    desc: Android returns this from `check()` when you should [explain why your app needs the permission](https://developer.android.com/training/permissions/requesting#explain) before requesting it.
+
+  - name: PERMISSION_NOT_DETERMINED
+    type: number
+    desc: macOS and iOS return this from `check()` when the user has yet to allow or deny access.
+
+  - name: PERMISSION_RESTRICTED
+    type: number
+    desc: macOS and iOS return this when a system restriction such as parental controls prevents the user from granting access.
 
 #*****************************************************************************************************

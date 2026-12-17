@@ -1,32 +1,28 @@
 local log = require("example.log")
 
-function print_to_log(result, permission)
+local function print_to_log(result, permission)
     if result == permissions.PERMISSION_DENIED then
-        -- You can directly ask for the permission.
         print(permission .. " PERMISSION_DENIED")
     elseif result == permissions.PERMISSION_GRANTED then
-        -- You can use the API that requires the permission.
         print(permission .. " PERMISSION_GRANTED")
+    elseif result == permissions.PERMISSION_NOT_DETERMINED then
+        print(permission .. " PERMISSION_NOT_DETERMINED")
+    elseif result == permissions.PERMISSION_RESTRICTED then
+        print(permission .. " PERMISSION_RESTRICTED")
     elseif result == permissions.PERMISSION_SHOW_RATIONALE then
-        -- In an educational UI, explain to the user why your app requires this
-        -- permission for a specific feature to behave as expected, and what
-        -- features are disabled if it's declined. In this UI, include a
-        -- "cancel" or "no thanks" button that lets the user continue
-        -- using your app without granting the permission.
         print(permission .. " PERMISSION_SHOW_RATIONALE")
     end
 end
 
 local function request(permissions_table)
     print("Request: ")
-    for k, value in pairs(permissions_table) do
+    for _, value in ipairs(permissions_table) do
         print(value)
     end
-    permissions.request(permissions_table,
-    function(self, result)
+    permissions.request(permissions_table, function(self, result)
         print("Result:")
-        for permission, result in pairs(result) do
-            print_to_log(result, permission)
+        for _, name in ipairs(permissions_table) do
+            print_to_log(result[name], name)
         end
     end)
 end
@@ -34,16 +30,23 @@ end
 function init(self)
     if permissions then
         log.print_all_sdk_ent()
-        local permission = "android.permission.ACCESS_NETWORK_STATE"
-        local result = permissions.check(permission)
         print("Check:")
-        print_to_log(result, permission)
+        self.media_permissions = {permissions.CAMERA, permissions.MICROPHONE}
+        for _, name in ipairs(self.media_permissions) do
+            print_to_log(permissions.check(name), name)
+        end
+        if sys.get_sys_info().system_name == "Android" then
+            local name = "android.permission.ACCESS_NETWORK_STATE"
+            print_to_log(permissions.check(name), name)
+        end
+        print("Tap to request camera and microphone access.")
+        msg.post(".", "acquire_input_focus")
+    end
+end
 
-        permission = "android.permission.POST_NOTIFICATIONS"
-        result = permissions.check(permission)
-        print_to_log(result, permission)
-
-        request({"android.permission.WRITE_EXTERNAL_STORAGE", "android.permission.READ_CONTACTS"})
+function on_input(self, action_id, action)
+    if self.media_permissions and action_id == hash("touch") and action.pressed then
+        request(self.media_permissions)
     end
 end
 

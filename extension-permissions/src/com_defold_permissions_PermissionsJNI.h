@@ -10,11 +10,11 @@ extern "C" {
 #endif
 	/*
 	* Class:     com_defold_permissions_PermissionsJNI
-	* Method:    permissionsAddToQueue
-	* Signature: (Ljava/lang/String;)V
+	* Method:    permissionsResultReady
+	* Signature: (I)V
 	*/
-	JNIEXPORT void JNICALL Java_com_defold_permissions_PermissionsJNI_permissionsAddToQueue
-		(JNIEnv *, jclass, jstring);
+	JNIEXPORT void JNICALL Java_com_defold_permissions_PermissionsJNI_permissionsResultReady
+		(JNIEnv *, jclass, jint);
 
 #ifdef __cplusplus
 }

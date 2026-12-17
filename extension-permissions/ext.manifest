@@ -1,1 +1,9 @@
 name: "PermissionsExt"
+
+platforms:
+  osx:
+    context:
+      frameworks: ["AVFoundation", "CoreBluetooth"]
+  ios:
+    context:
+      frameworks: ["AVFoundation", "CoreBluetooth"]

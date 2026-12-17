@@ -1,141 +1,136 @@
-#if defined(DM_PLATFORM_ANDROID)
-
 #include "permissions_callback_private.h"
+
+#if defined(DM_PLATFORM_ANDROID) || defined(DM_PERMISSIONS_APPLE)
+
 #include "utils/LuaUtils.h"
+#include <dmsdk/dlib/atomic.h>
 #include <stdlib.h>
+#include <string.h>
 
 namespace dmPermissions {
 
-static dmScript::LuaCallbackInfo* m_luaCallback = 0x0;
-static dmArray<CallbackData> m_callbacksQueue;
-static dmMutex::HMutex m_mutex;
-static bool m_acceptCallbacks = false;
+// Only the engine thread touches the queue and Lua. A callback can enqueue
+// more requests, so keep each request stable when the array grows.
+static dmArray<PendingRequest*> g_Requests;
 
-static void FreeCallbackData(dmArray<CallbackData>& callbacks)
+// Zero is idle, negative values identify pending prompts, positive values
+// signal a result. Only the prompt ID crosses over to the platform callback.
+static int32_atomic_t g_PromptState;
+
+int32_t BeginPrompt()
 {
-    for (uint32_t i = 0; i != callbacks.Size(); ++i)
+    // Keep the sequence across game restarts to reject late responses.
+    static int32_t next_prompt_id = INT32_MIN;
+    if (next_prompt_id == 0)
     {
-        if (callbacks[i].json)
-        {
-            free(callbacks[i].json);
-            callbacks[i].json = 0;
-        }
+        next_prompt_id = INT32_MIN;
     }
+    const int32_t prompt_id = next_prompt_id++;
+    dmAtomicStore32(&g_PromptState, prompt_id);
+    return prompt_id;
 }
 
-static void DestroyCallback()
+void CompletePrompt(int32_t prompt_id, int32_t result)
 {
-    if (m_luaCallback != 0x0)
-    {
-        dmScript::DestroyCallback(m_luaCallback);
-        m_luaCallback = 0x0;
-    }
+    dmAtomicCompareStore32(&g_PromptState, result, prompt_id);
 }
 
-static void InvokeCallback(const char*json)
+void Request(lua_State* L, int callbackIndex, const char** permissions, int len)
 {
-    if (!dmScript::IsCallbackValid(m_luaCallback))
-    {
-        dmLogError("Permissions callback is invalid.");
-        return;
-    }
-
-    lua_State* L = dmScript::GetCallbackLuaContext(m_luaCallback);
-    int top = lua_gettop(L);
-
-    if (!dmScript::SetupCallback(m_luaCallback))
+    dmScript::LuaCallbackInfo* callback = dmScript::CreateCallback(L, callbackIndex);
+    if (!callback)
     {
         return;
     }
 
-    dmScript::JsonToLua(L, json, strlen(json)); // throws lua error if it fails
+    PendingRequest* request = new PendingRequest;
+    request->m_Callback = callback;
+    request->m_Next = 0;
+    request->m_Permissions.SetCapacity(len);
+    for (int i = 0; i < len; ++i)
+    {
+        Permission permission = {strdup(permissions[i]), PERMISSION_DENIED};
+        request->m_Permissions.Push(permission);
+    }
 
-    int number_of_arguments = 2;
-    int ret = dmScript::PCall(L, number_of_arguments, 0);
-    (void)ret;
-    dmScript::TeardownCallback(m_luaCallback);
-
-    assert(top == lua_gettop(L));
+    if (g_Requests.Full())
+    {
+        g_Requests.OffsetCapacity(4);
+    }
+    g_Requests.Push(request);
 }
 
-void InitializeCallback()
+static void DestroyRequest(PendingRequest* request)
 {
-    if (!m_mutex)
+    dmScript::DestroyCallback(request->m_Callback);
+    for (uint32_t i = 0; i < request->m_Permissions.Size(); ++i)
     {
-        // Keep the mutex alive until process teardown: Android permission results
-        // may arrive after the extension's finalization callback.
-        m_mutex = dmMutex::New();
+        free(request->m_Permissions[i].m_Name);
     }
-    DM_MUTEX_SCOPED_LOCK(m_mutex);
-    m_acceptCallbacks = true;
-}
-
-void FinalizeCallback()
-{
-    dmArray<CallbackData> pending;
-    {
-        DM_MUTEX_SCOPED_LOCK(m_mutex);
-        m_acceptCallbacks = false;
-        pending.Swap(m_callbacksQueue);
-    }
-    FreeCallbackData(pending);
-    DestroyCallback();
-}
-
-void SetLuaCallback(lua_State* L, int pos)
-{
-    int type = lua_type(L, pos);
-    if (type == LUA_TNONE || type == LUA_TNIL)
-    {
-        DestroyCallback();
-    }
-    else
-    {
-        m_luaCallback = dmScript::CreateCallback(L, pos);
-    }
-}
-
-void AddToQueueCallback(const char*json)
-{
-    CallbackData data;
-    data.json = json ? strdup(json) : NULL;
-
-    DM_MUTEX_SCOPED_LOCK(m_mutex);
-    if (!m_acceptCallbacks)
-    {
-        if (data.json)
-        {
-            free(data.json);
-        }
-        return;
-    }
-    if(m_callbacksQueue.Full())
-    {
-        m_callbacksQueue.OffsetCapacity(2);
-    }
-    m_callbacksQueue.Push(data);
+    delete request;
 }
 
 void UpdateCallback()
 {
-    dmArray<CallbackData> tmp;
+    if (g_Requests.Empty())
     {
-        DM_MUTEX_SCOPED_LOCK(m_mutex);
-        if (m_callbacksQueue.Empty())
+        return;
+    }
+
+    const int32_t state = dmAtomicGet32(&g_PromptState);
+    if (state < 0)
+    {
+        return;
+    }
+    PendingRequest& request = *g_Requests.Front();
+    if (state > 0)
+    {
+        dmAtomicStore32(&g_PromptState, 0);
+        // Release platform resources even if the script was deleted while waiting.
+        ReadPromptResult(request, state);
+    }
+
+    dmScript::LuaCallbackInfo* callback = request.m_Callback;
+    if (dmScript::IsCallbackValid(callback))
+    {
+        if (request.m_Next < request.m_Permissions.Size() && !ResolvePermissions(request))
         {
             return;
         }
-        tmp.Swap(m_callbacksQueue);
+
+        if (dmScript::SetupCallback(callback))
+        {
+            lua_State* L = dmScript::GetCallbackLuaContext(callback);
+            lua_newtable(L);
+            for (uint32_t i = 0; i < request.m_Permissions.Size(); ++i)
+            {
+                const Permission& permission = request.m_Permissions[i];
+                luaL_push_pair_str_num(L, permission.m_Name, permission.m_Result);
+            }
+            dmScript::PCall(L, 2, 0);
+            dmScript::TeardownCallback(callback);
+        }
     }
-    
-    for(uint32_t i = 0; i != tmp.Size(); ++i)
+
+    DestroyRequest(g_Requests.Front());
+    for (uint32_t i = 1; i < g_Requests.Size(); ++i)
     {
-        CallbackData* data = &tmp[i];
-        InvokeCallback(data->json);
+        g_Requests[i - 1] = g_Requests[i];
     }
-    FreeCallbackData(tmp);
+    g_Requests.Pop();
 }
 
-} //namespace
+void FinalizeCallback()
+{
+    dmAtomicStore32(&g_PromptState, 0);
+    Finalize_Ext();
+    for (uint32_t i = 0; i < g_Requests.Size(); ++i)
+    {
+        DestroyRequest(g_Requests[i]);
+    }
+    g_Requests.SetCapacity(0);
+}
+
+} // namespace dmPermissions
 
 #endif
